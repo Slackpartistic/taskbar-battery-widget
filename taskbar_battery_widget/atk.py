@@ -11,6 +11,11 @@ Protocol (ATK "BITMOUSE", vendor collection usage page ``0xFF05`` usage ``0x0001
   (1 = the mouse behind the receiver), ``[6]`` = command, ``[7]`` = expected reply length;
 * reply    ``08 72 <status> <seq> <target> <cmd> <len> <payload> ..``: status 0xFF = error.
 
+The mouse answers even while it sleeps (tested 97 s past a 30 s sleep timer), and the receiver
+goes silent when the mouse is switched off. So a request that was written but got no answer
+means the mouse is off: it is shown as disconnected at once. A request that could not be
+written (receiver busy or gone) is unknown and yields no device.
+
 Only two fixed read requests can ever be sent: GET battery level (command 7, payload = %) and
 GET charging state (command 15, payload 1 = charging). No setting is ever written.
 Protocol facts from the MIT-licensed HeyOkay/HaloBattery (providers/atk_bitmouse.py), which
@@ -79,7 +84,11 @@ def _send(h, req: bytes, timeout_ms: int) -> bool:
     return h.write(req, timeout_ms=timeout_ms)
 
 
+NO_ANSWER = -2      # the request was written but nothing answered it (mouse switched off)
+
+
 def _ask(h, cmd: int, deadline: float, cancel) -> int | None:
+    """Payload byte, -1 (error status), NO_ANSWER, or None (not sent: cancelled, late, write failed)."""
     if cancel is not None and cancel.is_set() or time.monotonic() >= deadline:
         return None
     h.drain()
@@ -94,7 +103,9 @@ def _ask(h, cmd: int, deadline: float, cancel) -> int | None:
         v = parse_reply(h.read(timeout_ms=max(1, min(250, left))), cmd)
         if v is not None:
             return v
-    return None
+    if cancel is not None and cancel.is_set():
+        return None
+    return NO_ANSWER
 
 
 def _collection_ok(i) -> bool:
@@ -110,8 +121,8 @@ def _read_one(info, deadline: float, cancel, handle_factory) -> Device | None:
     with handle_factory(info.path, in_len=info.in_len) as h:
         level = _ask(h, CMD_BATTERY, deadline, cancel)
         if level is None:
-            return None                             # silent: unknown, not "off"
-        if level == -1 or not 1 <= level <= 100:    # receiver answers, mouse does not (asleep/off)
+            return None                             # not asked: unknown
+        if level < 0 or not 1 <= level <= 100:      # no answer / error / no level: mouse is off
             return Device(id=dev_id, name=name, kind="mouse", battery=None, connected=False,
                           link="2.4ghz", source="hid")
         charging = _ask(h, CMD_CHARGING, deadline, cancel) == 1

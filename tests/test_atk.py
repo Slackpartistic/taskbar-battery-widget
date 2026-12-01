@@ -97,9 +97,21 @@ def test_unrelated_reports_are_skipped():
     assert out[0].battery == 68
 
 
-def test_silence_yields_no_device():
+def test_silence_means_switched_off():
     out, f = run([info()], {})
-    assert out == [] and f.sent == [BATTERY_REQ]
+    assert len(out) == 1 and out[0].connected is False and out[0].battery is None
+    assert f.sent == [BATTERY_REQ]
+
+
+def test_failed_write_is_unknown_not_off():
+    class NoWrite(Handle):
+        def write(self, data, timeout_ms=1000):
+            self.f.sent.append(bytes(data))
+            return False
+    f = Factory({7: [REAL_LEVEL_68]})
+    out = atk.read([info()], time.monotonic() + 5, None,
+                   handle_factory=lambda path, in_len=64: NoWrite(f))
+    assert out == []
 
 
 @pytest.mark.parametrize("reply", [
