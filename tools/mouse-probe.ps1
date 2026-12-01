@@ -1,10 +1,10 @@
-# Wireless mouse probe for VXE / ATK / Compx receivers (VID 373B and 3554), version 2.
+# Wireless mouse probe for VXE / ATK / Compx receivers (VID 373B and 3554), version 3 (sleep test).
 # It lists the HID collections of those receivers (plus the names of other vendor-defined collections),
-# listens to every vendor collection of them for 70 s, and sends only two read requests of the
+# listens to every vendor collection of them for 150 s, and sends only two read requests of the
 # ATK NearLink "BITMOUSE" protocol, to the FF05:0001 collection (report id 0x08, 64-byte reports):
 #   08 7D 72 02 00 01 07 01 00 ..   (GET battery level, command 7)
 #   08 85 72 02 00 01 0F 01 00 ..   (GET charging state, command 15)
-# each 4 times, 20 s apart. Nothing else is sent:
+# every 10 s, to see what the receiver answers while the mouse falls asleep. Nothing else is sent:
 # no DPI, lighting, settings or firmware commands exist in this script.
 # Close the mouse's web/desktop software and Taskbar Battery Widget before running.
 
@@ -114,8 +114,8 @@ public static class MouseProbe
         return r;
     }
 
-    public static int ListenSeconds = 70;
-    static readonly int[] QueryAt = { 3, 23, 43, 63 };
+    public static int ListenSeconds = 150;
+    static readonly int[] QueryAt = { 3, 13, 23, 33, 43, 53, 63, 73, 83, 93, 103, 113, 123, 133, 143 };
 
     static void Listen(Col c, DateTime start, DateTime end)
     {
@@ -175,7 +175,7 @@ public static class MouseProbe
         if (listen.Count == 0) { W("No vendor collection of a 373B/3554 receiver found. Is the dongle plugged in?"); return Log.ToString(); }
 
         Console.WriteLine();
-        Console.WriteLine("LISTENING " + ListenSeconds + "s on " + listen.Count + " collection(s). Move the mouse now and then so it stays awake.");
+        Console.WriteLine("LISTENING " + ListenSeconds + "s on " + listen.Count + " collection(s). Do NOT touch the mouse or keyboard until it finishes (about 2.5 minutes).");
         Console.WriteLine("Around the middle, plug the mouse's charging cable in, wait 5 s, unplug it.");
         W("== listening ==");
         DateTime start = DateTime.UtcNow, end = start.AddSeconds(ListenSeconds);
@@ -202,8 +202,8 @@ public static class MouseProbe
 '@
 
 Add-Type -TypeDefinition $code
-Write-Host "Mouse probe. It only sends two read requests (battery level and charging). Move the mouse now; follow the LISTENING prompt." -ForegroundColor Cyan
-Start-Sleep -Seconds 2
+Write-Host "Mouse probe. It only sends two read requests (battery level and charging). Sleep test: after you press Enter below, leave the mouse and keyboard alone until it finishes." -ForegroundColor Cyan
+Read-Host "Press Enter, then take your hands off the mouse and keyboard" | Out-Null
 $out = [MouseProbe]::Run()
 $file = Join-Path ([Environment]::GetFolderPath('Desktop')) 'mouse-probe.txt'
 $out | Set-Content -Path $file -Encoding UTF8
