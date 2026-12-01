@@ -1,9 +1,10 @@
-# Wireless mouse probe for VXE / ATK / Compx receivers (VID 373B and 3554), version 1.
+# Wireless mouse probe for VXE / ATK / Compx receivers (VID 373B and 3554), version 2.
 # It lists the HID collections of those receivers (plus the names of other vendor-defined collections),
-# listens to every vendor collection of them for 70 s, and sends only two documented battery reads:
-#   08 04 00 .. 00 49   (VXE/ATK mouse battery query, 17-byte frame summing to 0x55)
-#   13 4A 01 00 .. 5E   (Compx receiver battery query)
-# each 4 times, 20 s apart, and only to collections that accept that report id. Nothing else is sent:
+# listens to every vendor collection of them for 70 s, and sends only two read requests of the
+# ATK NearLink "BITMOUSE" protocol, to the FF05:0001 collection (report id 0x08, 64-byte reports):
+#   08 7D 72 02 00 01 07 01 00 ..   (GET battery level, command 7)
+#   08 85 72 02 00 01 0F 01 00 ..   (GET charging state, command 15)
+# each 4 times, 20 s apart. Nothing else is sent:
 # no DPI, lighting, settings or firmware commands exist in this script.
 # Close the mouse's web/desktop software and Taskbar Battery Widget before running.
 
@@ -42,7 +43,7 @@ public static class MouseProbe
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFile(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteFile(SafeFileHandle h, byte[] b, int n, out int written, IntPtr ovl);
 
-    class Col { public string Path; public string Tag; public int InLen; public int OutLen; public SortedSet<int> OutIds = new SortedSet<int>(); }
+    class Col { public string Path; public string Tag; public int Page; public int Vid; public int InLen; public int OutLen; public SortedSet<int> OutIds = new SortedSet<int>(); }
 
     static readonly StringBuilder Log = new StringBuilder();
     static readonly object Lk = new object();
@@ -89,12 +90,15 @@ public static class MouseProbe
         return i < 0 ? "--" : p.Substring(i + 4, 2);
     }
 
-    // The only two packets this probe can send.
-    static byte[] Packet(int kind, int len)
+    // The only two packets this probe can send: BITMOUSE GET battery (7) and GET charging (15).
+    // [0]=report 0x08 [1]=sum of bytes 2.. [2]=0x72 [3]=param len 2 [4]=sequence [5]=target mouse [6]=command [7]=reply len 1
+    static byte[] Packet(int cmd, int len)
     {
+        if (cmd != 0x07 && cmd != 0x0F) throw new ArgumentException("not a whitelisted command");
         byte[] b = new byte[len];
-        if (kind == 8) { b[0] = 0x08; b[1] = 0x04; b[16] = 0x49; }                 // 17-byte frame sums to 0x55
-        else { b[0] = 0x13; b[1] = 0x4A; b[2] = 0x01; b[len - 1] = 0x5E; }       // last byte = sum of the others
+        b[0] = 0x08; b[2] = 0x72; b[3] = 0x02; b[5] = 0x01; b[6] = (byte)cmd; b[7] = 0x01;
+        int sum = 0; for (int i = 2; i < len; i++) sum += b[i];
+        b[1] = (byte)sum;
         return b;
     }
 
@@ -164,7 +168,7 @@ public static class MouseProbe
                 tag, a.Vid, a.Pid, Mi(path), c.UsagePage, c.Usage, c.InLen, c.OutLen, c.FeatLen, Fmt(inIds), Fmt(outIds), Fmt(featIds), name));
             if (Ours(a.Vid) && vendor && c.InLen > 0)
             {
-                Col col = new Col(); col.Path = path; col.Tag = tag; col.InLen = c.InLen; col.OutLen = c.OutLen; col.OutIds = outIds;
+                Col col = new Col(); col.Path = path; col.Tag = tag; col.InLen = c.InLen; col.OutLen = c.OutLen; col.OutIds = outIds; col.Page = c.UsagePage; col.Vid = a.Vid;
                 listen.Add(col);
             }
         }
@@ -183,10 +187,12 @@ public static class MouseProbe
             while (DateTime.UtcNow < when) Thread.Sleep(50);
             foreach (Col col in listen)
             {
-                if (col.OutIds.Contains(0x08) && col.OutLen >= 17)
-                    W(string.Format("    +{0:0.0}s [{1}] query 08 04: {2}", (DateTime.UtcNow - start).TotalSeconds, col.Tag, Send(col, 8)));
-                if (col.OutIds.Contains(0x13) && col.OutLen >= 20)
-                    W(string.Format("    +{0:0.0}s [{1}] query 13 4A: {2}", (DateTime.UtcNow - start).TotalSeconds, col.Tag, Send(col, 13)));
+                if (col.Vid == 0x373B && col.Page == 0xFF05 && col.OutIds.Contains(0x08) && col.OutLen >= 64)
+                {
+                    W(string.Format("    +{0:0.0}s [{1}] GET battery: {2}", (DateTime.UtcNow - start).TotalSeconds, col.Tag, Send(col, 0x07)));
+                    Thread.Sleep(800);
+                    W(string.Format("    +{0:0.0}s [{1}] GET charging: {2}", (DateTime.UtcNow - start).TotalSeconds, col.Tag, Send(col, 0x0F)));
+                }
             }
         }
         foreach (Thread th in threads) th.Join(TimeSpan.FromSeconds(ListenSeconds + 5));
@@ -196,7 +202,7 @@ public static class MouseProbe
 '@
 
 Add-Type -TypeDefinition $code
-Write-Host "Mouse probe. It only sends the two battery queries (08 04 and 13 4A). Move the mouse now; follow the LISTENING prompt." -ForegroundColor Cyan
+Write-Host "Mouse probe. It only sends two read requests (battery level and charging). Move the mouse now; follow the LISTENING prompt." -ForegroundColor Cyan
 Start-Sleep -Seconds 2
 $out = [MouseProbe]::Run()
 $file = Join-Path ([Environment]::GetFolderPath('Desktop')) 'mouse-probe.txt'
