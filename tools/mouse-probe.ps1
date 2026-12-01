@@ -1,10 +1,10 @@
-# Wireless mouse probe for VXE / ATK / Compx receivers (VID 373B and 3554), version 3 (sleep test).
+# Wireless mouse probe for VXE / ATK / Compx receivers (VID 373B and 3554), version 4 (quiet sleep test).
 # It lists the HID collections of those receivers (plus the names of other vendor-defined collections),
 # listens to every vendor collection of them for 150 s, and sends only two read requests of the
 # ATK NearLink "BITMOUSE" protocol, to the FF05:0001 collection (report id 0x08, 64-byte reports):
 #   08 7D 72 02 00 01 07 01 00 ..   (GET battery level, command 7)
 #   08 85 72 02 00 01 0F 01 00 ..   (GET charging state, command 15)
-# every 10 s, to see what the receiver answers while the mouse falls asleep. Nothing else is sent:
+# at 3 s, then only at 100, 110 and 140 s, so the mouse has 97 quiet seconds to fall asleep first. Nothing else is sent:
 # no DPI, lighting, settings or firmware commands exist in this script.
 # Close the mouse's web/desktop software and Taskbar Battery Widget before running.
 
@@ -115,7 +115,7 @@ public static class MouseProbe
     }
 
     public static int ListenSeconds = 150;
-    static readonly int[] QueryAt = { 3, 13, 23, 33, 43, 53, 63, 73, 83, 93, 103, 113, 123, 133, 143 };
+    static readonly int[] QueryAt = { 3, 100, 110, 140 };
 
     static void Listen(Col c, DateTime start, DateTime end)
     {
