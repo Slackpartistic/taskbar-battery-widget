@@ -117,7 +117,7 @@ def test_bad_or_unrelated_reports_are_ignored(bad):
     assert compx.parse_power_report(bad) is None
 
 
-def test_listener_reports_last_pushed_level_and_never_writes():
+def test_listener_reports_last_pushed_level_and_only_sends_the_query():
     h = FakeHandle([bytes(20), push(88, 0x11), push(88, 0x10), push(95)])
     out = scan_until(h, lambda o: o and o[0].battery == 95)
     assert len(out) == 1
@@ -125,7 +125,7 @@ def test_listener_reports_last_pushed_level_and_never_writes():
     assert (d.id, d.name, d.kind, d.battery, d.charging, d.connected, d.link, d.source) == (
         "compx:fa09", compx.DEFAULT_NAME, "keyboard", 95, False, True, "2.4ghz", "hid")
     assert d.updated is not None
-    assert h.sent == [] and h.opened == 1
+    assert h.sent == [compx.QUERY] and h.opened == 1
 
 
 def test_listed_without_level_until_first_push():
@@ -419,4 +419,57 @@ def test_unrecognized_reports_are_logged_once_and_capped(caplog, monkeypatch):
     assert len(lines) == 3
     assert lines[0].endswith("13 0B 01" + " 00" * 17)
     assert not any("0A 01 00 04 05" in ln for ln in lines)      # recognized pushes are not logged
-    assert h.sent == []
+    assert h.sent == [compx.QUERY]
+
+
+# Real F75 answer to the battery query (76 %), probe run 2026-12-01.
+REAL_QUERY_REPLY = bytes.fromhex("134A0100024C010000000000000000000000" "00AD")
+
+
+def test_query_frame_is_the_known_read_only_request():
+    assert compx.QUERY == bytes.fromhex("134A0100" + "00" * 15 + "5E")
+    assert sum(compx.QUERY[:19]) & 0xFF == compx.QUERY[19]
+
+
+def test_real_query_reply_parses():
+    assert compx.parse_query_reply(REAL_QUERY_REPLY) == 76
+    assert compx.parse_power_report(REAL_QUERY_REPLY) is None
+    bad = bytearray(REAL_QUERY_REPLY)
+    bad[19] ^= 1
+    assert compx.parse_query_reply(bytes(bad)) is None
+    zero = bytearray(REAL_QUERY_REPLY)
+    zero[5], zero[19] = 0, (zero[19] - 0x4C) & 0xFF
+    assert compx.parse_query_reply(bytes(zero)) is None
+
+
+def test_ask_battery_sends_only_the_query_and_never_raises():
+    h = FakeHandle()
+    assert compx._ListenOnly(h).ask_battery() is True
+    assert h.sent == [compx.QUERY]
+
+    class Broken(FakeHandle):
+        def write(self, data, timeout_ms=500):
+            raise OSError("gone")
+    assert compx._ListenOnly(Broken()).ask_battery() is False
+
+
+def test_recalled_level_turns_live_when_the_query_is_answered():
+    _write_last_known(83, time.time() - 3600)
+    h = FakeHandle()
+    out = scan_until(h, lambda o: bool(o))
+    assert out[0].battery == 83 and out[0].idle is True
+    assert wait_for(lambda: h.sent == [compx.QUERY])
+    h.queue.append(REAL_QUERY_REPLY)
+    out = scan_until(h, lambda o: o and o[0].battery == 76)
+    assert out[0].idle is False and out[0].connected is True
+
+
+def test_wake_report_asks_again():
+    asleep = bytearray(20)
+    asleep[:6] = compx.STATE_HEADER
+    asleep[19] = sum(asleep[:19]) & 0xFF
+    awake = bytearray(asleep)
+    awake[6], awake[19] = 1, (asleep[19] + 1) & 0xFF
+    h = FakeHandle([bytes(asleep), bytes(awake)])
+    scan_until(h, lambda o: bool(o))
+    assert wait_for(lambda: h.sent == [compx.QUERY, compx.QUERY])
