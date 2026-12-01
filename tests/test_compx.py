@@ -473,3 +473,44 @@ def test_wake_report_asks_again():
     h = FakeHandle([bytes(asleep), bytes(awake)])
     scan_until(h, lambda o: bool(o))
     assert wait_for(lambda: h.sent == [compx.QUERY, compx.QUERY])
+
+
+def test_first_live_level_refreshes_even_when_equal_to_recalled():
+    _write_last_known(76, time.time() - 3600)
+    hits = []
+    cb = lambda: hits.append(1)  # noqa: E731
+    compx.add_change_callback(cb)
+    try:
+        h = FakeHandle()
+        out = scan_until(h, lambda o: bool(o))
+        assert out[0].battery == 76 and out[0].idle is True
+        awake = bytearray(20)
+        awake[:6] = compx.STATE_HEADER
+        awake[6] = 1
+        awake[19] = sum(awake[:19]) & 0xFF
+        h.queue.append(bytes(awake))
+        assert wait_for(lambda: len(hits) >= 1)
+        n = len(hits)
+        h.queue.append(REAL_QUERY_REPLY)                 # same 76 % as recalled
+        assert wait_for(lambda: len(hits) > n)
+        out = scan_until(h, lambda o: o and o[0].idle is False)
+        assert out[0].battery == 76 and out[0].idle is False
+    finally:
+        compx.remove_change_callback(cb)
+
+
+def test_unanswered_query_is_repeated_once(monkeypatch):
+    monkeypatch.setattr(compx, "QUERY_RETRY_S", 0.05)
+    h = FakeHandle()
+    scan_until(h, lambda o: bool(o))
+    assert wait_for(lambda: len(h.sent) == 2)
+    time.sleep(0.2)
+    assert h.sent == [compx.QUERY, compx.QUERY]
+
+
+def test_answered_query_is_not_repeated(monkeypatch):
+    monkeypatch.setattr(compx, "QUERY_RETRY_S", 0.3)
+    h = FakeHandle([REAL_QUERY_REPLY])
+    scan_until(h, lambda o: o and o[0].battery == 76)
+    time.sleep(0.5)
+    assert h.sent == [compx.QUERY]

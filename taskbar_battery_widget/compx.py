@@ -67,6 +67,7 @@ REMEMBER_S = 7 * 86400.0    # a level saved by an earlier run is shown for at mo
 ASLEEP_AS_DISCONNECTED = True
 LISTEN_POLL_MS = 1000       # how often a listener checks its stop flag
 RETRY_DELAY_S = 5.0         # pause before a failed listener may be started again
+QUERY_RETRY_S = 3.0         # an unanswered battery query is repeated once after this long
 # Reports this reader doesn't understand are written to app.log (at INFO, so no debug switch is
 # needed) to learn other keyboards' formats; only distinct ones, at most this many per listener.
 MAX_LOGGED_UNKNOWN = 30
@@ -191,7 +192,12 @@ class _Listener:
                 self.opened = True
                 log.info("compx: listening on receiver %s", self.key or "?")
                 h.ask_battery()
+                # a keyboard that is just waking (or reconnecting) may miss the first query
+                retry_at: float | None = time.monotonic() + QUERY_RETRY_S
                 while not self._stop.is_set():
+                    if retry_at is not None and time.monotonic() >= retry_at:
+                        retry_at = None
+                        h.ask_battery()
                     r = h.read(timeout_ms=LISTEN_POLL_MS)
                     if r is None:
                         continue
@@ -202,12 +208,17 @@ class _Listener:
                             _notify()
                         if awake:
                             h.ask_battery()
+                            retry_at = time.monotonic() + QUERY_RETRY_S
+                        else:
+                            retry_at = None
                         continue
                     pct = parse_power_report(r)
                     if pct is None:
                         pct = parse_query_reply(r)
                     if pct is not None:
-                        changed = pct != self.pct or self.awake is not True
+                        retry_at = None
+                        # a first live level must refresh the UI even when it equals the recalled one
+                        changed = pct != self.pct or self.awake is not True or not self.pushed
                         self.pct, self.updated, self.awake = pct, time.time(), True
                         self.pushed = True
                         if changed:
